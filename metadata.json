@@ -1,0 +1,6 @@
+{
+  "name": "ASWNET OLTMONITORING",
+  "description": "Aplikasi monitoring OLT dan ONT profesional (HSGQ, C-Data, VSOL EPON/GPON) dengan simulasi SNMP real-time, alarm suara kritis, dasbor interaktif, dan laporan otomatis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

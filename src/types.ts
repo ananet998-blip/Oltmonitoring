@@ -26,6 +26,10 @@ export interface OltDevice {
   snmpVersion: SnmpVersion;
   community: string;
   v3User?: string;
+  v3AuthKey?: string;
+  v3PrivKey?: string;
+  dataSource?: 'simulation' | 'live';
+  lastError?: string;
   vendor: OltVendor;
   tech: PonTech;
   model: string;

@@ -41,6 +41,7 @@ import {
   ViewKey,
 } from './types';
 import { playAlarmSound, unlockAlarmAudio } from './utils/alarmAudio';
+import { checkSnmpBridgeHealth, pollOltLive } from './utils/snmpApi';
 import { loadFromStorage, saveToStorage, STORAGE_KEYS } from './utils/storage';
 
 function nowTimeShort(): string {
@@ -83,6 +84,7 @@ export default function App() {
   );
   const [pollingPaused, setPollingPaused] = useState(false);
   const [pollIntervalSec, setPollIntervalSec] = useState(5);
+  const [bridgeAvailable, setBridgeAvailable] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string>(() => new Date().toISOString());
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -101,9 +103,15 @@ export default function App() {
   ruleRef.current = alertRule;
   mutedRef.current = audioMuted;
 
-  // Persist user configurations & archives
+  // Detect local Node.js SNMP backend availability
   useEffect(() => {
-    saveToStorage(STORAGE_KEYS.OLTS, olts);
+    void checkSnmpBridgeHealth().then(setBridgeAvailable);
+  }, []);
+
+  // Persist user configurations & archives (strip sensitive SNMPv3 keys before saving)
+  useEffect(() => {
+    const sanitized = olts.map(({ v3AuthKey: _a, v3PrivKey: _p, ...rest }) => rest);
+    saveToStorage(STORAGE_KEYS.OLTS, sanitized);
   }, [olts]);
 
   useEffect(() => {
@@ -173,8 +181,10 @@ export default function App() {
       const timeLabel = nowTimeShort();
       const rule = ruleRef.current;
 
+      // Poll simulated OLTs locally and live OLTs via backend /api/snmp/poll
       setOlts((prevOlts) =>
         prevOlts.map((olt) => {
+          if (olt.dataSource === 'live') return olt;
           const tempDrift = (Math.random() - 0.5) * 0.4;
           const nextTemp = Math.max(36, Math.min(72, Number((olt.temperature + tempDrift).toFixed(1))));
           return {
@@ -189,6 +199,90 @@ export default function App() {
           };
         })
       );
+
+      // Fire real backend UDP SNMP polls for OLTs configured with dataSource === 'live'
+      oltsRef.current
+        .filter((o) => o.dataSource === 'live')
+        .forEach((liveOlt) => {
+          void pollOltLive({
+            ip: liveOlt.ip,
+            port: liveOlt.snmpPort,
+            version: liveOlt.snmpVersion,
+            community: liveOlt.community,
+            v3User: liveOlt.v3User,
+            v3AuthKey: liveOlt.v3AuthKey,
+            v3PrivKey: liveOlt.v3PrivKey,
+            vendor: liveOlt.vendor,
+          })
+            .then((res) => {
+              if (res.ok) {
+                setOlts((prev) =>
+                  prev.map((o) =>
+                    o.id === liveOlt.id
+                      ? {
+                          ...o,
+                          status: 'online',
+                          latencyMs: res.latencyMs ?? o.latencyMs,
+                          uptimeSec: res.uptimeSec ?? o.uptimeSec,
+                          lastPollAt: res.polledAt ?? new Date().toISOString(),
+                          lastError: undefined,
+                        }
+                      : o
+                  )
+                );
+                if (res.opticalReadings && res.opticalReadings.length > 0) {
+                  setOnts((prev) =>
+                    prev.map((ont, idx) => {
+                      if (ont.oltId !== liveOlt.id) return ont;
+                      const reading = res.opticalReadings![idx % res.opticalReadings!.length];
+                      if (!reading) return ont;
+                      const nextRx = reading.rxDbm;
+                      const nextStatus: OntStatus =
+                        nextRx <= -35
+                          ? 'los'
+                          : nextRx <= ruleRef.current.rxWarningDbm
+                            ? 'warning'
+                            : 'online';
+                      return {
+                        ...ont,
+                        rxDbm: nextRx,
+                        status: nextStatus,
+                        lastSeenAt: res.polledAt ?? new Date().toISOString(),
+                      };
+                    })
+                  );
+                }
+              } else {
+                const wasOnline = liveOlt.status !== 'offline';
+                setOlts((prev) =>
+                  prev.map((o) =>
+                    o.id === liveOlt.id
+                      ? {
+                          ...o,
+                          status: 'offline',
+                          lastError: 'Timeout SNMP',
+                          lastPollAt: new Date().toISOString(),
+                        }
+                      : o
+                  )
+                );
+                if (wasOnline) {
+                  emitAlert({
+                    severity: 'critical',
+                    category: 'OLT Offline',
+                    title: `Koneksi SNMP ke ${liveOlt.name} terputus`,
+                    message: res.error ?? `Tidak ada respons dari ${liveOlt.ip}:${liveOlt.snmpPort}.`,
+                    oltId: liveOlt.id,
+                    oltName: liveOlt.name,
+                    metricValue: 'Timeout',
+                  });
+                }
+              }
+            })
+            .catch(() => {
+              // Ignore network hiccup when backend unavailable
+            });
+        });
 
       let totalDown = 0;
       let totalUp = 0;
@@ -796,6 +890,7 @@ export default function App() {
         onSimulateFault={handleSimulateFault}
         pollingPaused={pollingPaused}
         pollIntervalSec={pollIntervalSec}
+        bridgeAvailable={bridgeAvailable}
       >
         {activeView === 'dashboard' && (
           <DashboardView
@@ -848,8 +943,10 @@ export default function App() {
           <SnmpView
             olts={olts}
             onts={onts}
+            bridgeAvailable={bridgeAvailable}
             onAddOlt={handleAddOlt}
             onDeleteOlt={handleDeleteOlt}
+            onNotify={(severity, title, message) => pushToast({ severity, title, message })}
           />
         )}
 

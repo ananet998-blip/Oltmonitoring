@@ -24,6 +24,7 @@ interface AppShellProps {
   onSimulateFault: () => void;
   pollingPaused: boolean;
   pollIntervalSec: number;
+  bridgeAvailable: boolean;
   children: React.ReactNode;
 }
 
@@ -53,6 +54,7 @@ export function AppShell({
   onSimulateFault,
   pollingPaused,
   pollIntervalSec,
+  bridgeAvailable,
   children,
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -129,7 +131,9 @@ export function AppShell({
       <div className="border-t border-slate-200 px-5 py-3.5 text-xs text-slate-500">
         <div className="flex items-center justify-between">
           <span>Mode SNMP</span>
-          <span className="font-medium text-slate-700">Simulasi Aktif</span>
+          <span className="font-medium text-slate-700">
+            {bridgeAvailable ? 'Live + Simulasi' : 'Simulasi'}
+          </span>
         </div>
         <div className="mt-1 flex items-center justify-between">
           <span>Interval Poll</span>
